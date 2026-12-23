@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Show camera-provided thumbnails for visible recordings in the playback dialog.
+- Limit the thumbnail cache to 96 entries and 8 MiB of JPEG data in RAM.
+- Prioritize playback over image requests and retain the play button when a preview is unavailable.
+- Keep existing card configuration and resource URLs unchanged.
+
 ## 0.1.1
 
 - Bundled the dashboard card with the integration so HACS can update both together.

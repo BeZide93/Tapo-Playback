@@ -4,7 +4,12 @@ class TapoPlayback extends HTMLElement {
     this.attachShadow({mode:'open'});
     this.seq=0;
     this.$=s=>this.shadowRoot.querySelector(s);
-    this.onHide=()=>{ if(document.hidden && this.$('dialog')?.open) this.stop(); };
+    this.onHide=()=>{
+      if(!this.$('dialog')?.open)return;
+      if(document.hidden){this.stop();this.clearPreviews()}
+      else if(this.$('#rows').childElementCount)this.observePreviews();
+      else this.list();
+    };
   }
   set hass(v){ this.ha=v; }
   setConfig(config){
@@ -26,6 +31,16 @@ class TapoPlayback extends HTMLElement {
     #rows{max-height:38dvh;overflow:auto;overscroll-behavior:contain}
     #rows button{background:transparent;width:100%;border-radius:0;border-top:1px solid var(--divider-color);font-variant-numeric:tabular-nums;justify-content:flex-start}
     #rows button[aria-current=true]{background:color-mix(in srgb,var(--primary-color) 14%,transparent)}
+    #rows button{padding:9px 4px;gap:12px}
+    .preview{position:relative;display:grid;place-items:center;overflow:hidden;border-radius:9px;
+      flex:0 0 clamp(80px,27vw,112px);aspect-ratio:16/9;background:var(--secondary-background-color)}
+    .preview img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+    .preview img:not([src]){display:none}
+    .preview ha-icon{position:relative}
+    .preview img[src]+ha-icon{position:absolute;bottom:3px;left:4px;color:white;
+      --mdc-icon-size:18px;filter:drop-shadow(0 1px 3px #000)}
+    .times{display:flex;flex-direction:column;align-items:flex-start;gap:3px;font-size:15px}
+    .times span+span{font-size:13px;color:var(--secondary-text-color)}
     small{color:var(--secondary-text-color);margin-left:auto}
     p{font-size:14px;line-height:1.45;margin:10px 0;color:var(--secondary-text-color)}
     #stop{width:100%;margin-top:5px}
@@ -43,9 +58,9 @@ class TapoPlayback extends HTMLElement {
       dialog.showModal(); this.list();
     };
     q('#close').onclick=()=>dialog.close();
-    dialog.onclose=()=>this.stop();
+    dialog.onclose=()=>{this.stop();this.clearPreviews();q("#rows").replaceChildren()};
     dialog.onclick=e=>e.stopPropagation();
-    q('#stop').onclick=()=>this.stop();
+    q('#stop').onclick=()=>this.stop(true);
     q('#prev').onclick=()=>{q('input').stepDown();this.list()};
     q('#next').onclick=()=>{q('input').stepUp();this.list()};
     q('#reload').onclick=q('input').onchange=()=>this.list();
@@ -58,8 +73,75 @@ class TapoPlayback extends HTMLElement {
     document.removeEventListener('visibilitychange',this.onHide);
     if(this.$('dialog')?.open)this.$('dialog').close();
     this.stop();
+    this.clearPreviews();
   }
-  stop(){
+  releaseImage(row){
+    const img=row.querySelector('img');
+    if(img?.hasAttribute('src')){
+      URL.revokeObjectURL(img.src);
+      img.removeAttribute('src');
+    }
+  }
+  clearPreviews(){
+    this.observer?.disconnect();
+    this.observer=null;
+    this.previewRequest?.abort();
+    this.previewRequest=null;
+    clearTimeout(this.previewTimer);
+    this.visible?.forEach(row=>this.releaseImage(row));
+    this.visible=new Set();
+  }
+  observePreviews(){
+    this.clearPreviews();
+    if(!this.$('dialog')?.open||document.hidden||!window.IntersectionObserver)return;
+    const observer=this.observer=new IntersectionObserver(entries=>{
+      if(this.observer!==observer)return;
+      for(const {target:row,isIntersecting,intersectionRatio} of entries){
+        if(isIntersecting && intersectionRatio>0){
+          this.visible.add(row);
+        }else{
+          this.visible.delete(row);
+          this.releaseImage(row);
+          if(this.previewRequest?.row===row)this.previewRequest.abort();
+        }
+      }
+      clearTimeout(this.previewTimer);
+      this.previewTimer=setTimeout(()=>this.loadVisible(),120);
+    },{threshold:[0,0.01]});
+    for(const row of this.$('#rows').children)observer.observe(row);
+  }
+  async loadVisible(){
+    if(!this.observer||this.previewRequest||document.hidden||!this.$('dialog').open)return;
+    const row=[...this.visible].find(r=>!r.unavailable&&!r.querySelector('img').hasAttribute('src'));
+    if(!row)return;
+    const request=this.previewRequest=new AbortController();
+    request.row=row;
+    let delay=0;
+    try{
+      const response=await this.ha.fetchWithAuth('/api/tapo_playback/thumbnail',{
+        method:'POST',cache:'no-store',signal:request.signal,
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({token:row.clipToken})
+      });
+      if(response.status===409 && (row.retries||0)<2){
+        row.retries=(row.retries||0)+1;delay=450;
+      }else if(response.status===200 && response.headers.get('content-type')?.startsWith('image/jpeg')){
+        const blob=await response.blob();
+        if(!request.signal.aborted && this.visible.has(row)){
+          const img=row.querySelector('img');
+          img.onerror=()=>{row.unavailable=true;this.releaseImage(row)};
+          img.src=URL.createObjectURL(blob);
+        }
+      }else row.unavailable=true;
+    }catch(e){if(!request.signal.aborted)row.unavailable=true}
+    finally{
+      if(this.previewRequest===request){
+        this.previewRequest=null;
+        clearTimeout(this.previewTimer);
+        this.previewTimer=setTimeout(()=>this.loadVisible(),delay);
+      }
+    }
+  }
+  stop(resume=false){
     ++this.seq;
     this.abort?.abort();this.abort=null;
     const q=this.$,v=q('video');
@@ -69,9 +151,10 @@ class TapoPlayback extends HTMLElement {
     q('#stop').hidden=v.hidden=true;
     q('[aria-current]')?.removeAttribute('aria-current');
     q('p').textContent=this.summary||'';
+    if(resume)this.observePreviews();
   }
   async list(){
-    this.stop();
+    this.stop();this.clearPreviews();
     const q=this.$,seq=this.seq,day=q('input').value;
     q('#rows').replaceChildren();this.summary='';
     q('#next').disabled=day>=this.today();
@@ -86,19 +169,22 @@ class TapoPlayback extends HTMLElement {
       const rows=document.createDocumentFragment();
       for(const c of data.clips){
         const b=document.createElement('button');
-        b.innerHTML='<ha-icon icon="mdi:play-circle-outline"></ha-icon><span></span><small></small>';
+        b.clipToken=c.token;
+        b.innerHTML='<span class="preview"><img alt=""><ha-icon icon="mdi:play-circle-outline"></ha-icon></span><span class="times"><span></span><span></span></span><small></small>';
         c.label=fmt.format(c.start*1000);
-        b.querySelector('span').textContent=c.label+' – '+fmt.format((c.start+c.duration)*1000);
+        b.querySelector('.times span').textContent=c.label;
+        b.querySelector('.times span+span').textContent='bis '+fmt.format((c.start+c.duration)*1000);
         b.querySelector('small').textContent=Math.floor(c.duration/60)+':'+String(c.duration%60).padStart(2,'0');
         b.onclick=()=>this.play(c,b,!!this.cfg.transcode);
         rows.appendChild(b);
       }
       q('#rows').replaceChildren(rows);
       q('#rows').scrollTop=0;
+      this.observePreviews();
     } catch(e){if(seq===this.seq)q('p').textContent=e.message||'Kamera nicht erreichbar.'}
   }
   async play(c,b,transcode){
-    this.stop();
+    this.stop();this.clearPreviews();
     const q=this.$,seq=this.seq,v=q('video'),abort=this.abort=new AbortController();
     const {signal}=abort;
     const once=(el,name)=>new Promise((resolve,reject)=>{
@@ -107,7 +193,7 @@ class TapoPlayback extends HTMLElement {
       const clean=()=>{el.removeEventListener(name,ready);el.removeEventListener('error',cancel);signal.removeEventListener('abort',cancel)};
       el.addEventListener(name,ready);el.addEventListener('error',cancel);signal.addEventListener('abort',cancel,{once:true});
     });
-    const fail=msg=>{if(seq===this.seq){this.stop();q('p').textContent=msg}};
+    const fail=msg=>{if(seq===this.seq){this.stop(true);q('p').textContent=msg}};
     if(!window.MediaSource){fail('Dieser Browser unterstützt MediaSource nicht.');return}
     b.setAttribute('aria-current','true');
     v.hidden=q('#stop').hidden=false;
@@ -127,7 +213,7 @@ class TapoPlayback extends HTMLElement {
       const reader=res.body.getReader();
       let init=new Uint8Array(0),sb,started=false;
       v.onerror=()=>fail('Videodekodierung fehlgeschlagen.');
-      v.onended=()=>{if(seq===this.seq)this.stop()};
+      v.onended=()=>{if(seq===this.seq)this.stop(true)};
       for(;;){
         const {done,value}=await reader.read();
         if(seq!==this.seq)return;

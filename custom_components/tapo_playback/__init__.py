@@ -15,6 +15,7 @@ from homeassistant.components.http import HomeAssistantView, KEY_HASS, KEY_HASS_
 from homeassistant.helpers import entity_registry as er
 
 from .stream import packets, remux
+from .thumbnails import Previews
 
 DOMAIN = "tapo_playback"
 LOG = logging.getLogger(__name__)
@@ -39,7 +40,10 @@ async def clips(hass, user, entity, day):
     dev, key = device(hass, user, entity)
     date.fromisoformat(day)
     lock = hass.data[DOMAIN]["locks"].setdefault(key, asyncio.Lock())
-    if lock.locked():
+    previews = hass.data[DOMAIN]["previews"]
+    if key in previews.pending:
+        previews.cancel(key)
+    elif lock.locked():
         raise web.HTTPConflict()
     async with lock:
         try:
@@ -87,7 +91,10 @@ async def list_clips(hass, connection, msg):
 async def media(hass, user, entity, start, end, transcode):
     dev, key = device(hass, user, entity)
     lock = hass.data[DOMAIN]["locks"].setdefault(key, asyncio.Lock())
-    if lock.locked():
+    previews = hass.data[DOMAIN]["previews"]
+    if key in previews.pending:
+        previews.cancel(key)
+    elif lock.locked():
         raise web.HTTPConflict()
     duration = end - start
     async with lock, asyncio.timeout(duration + 25):
@@ -99,7 +106,8 @@ async def media(hass, user, entity, start, end, transcode):
 
 @ws.websocket_command({vol.Required("type"): DOMAIN + "/probe",
                        vol.Required("entity_id"): str, vol.Required("day"): str,
-                       vol.Optional("transcode", default=False): bool})
+                       vol.Optional("transcode", default=False): bool,
+                       vol.Optional("preview", default=False): bool})
 @ws.require_admin
 @ws.async_response
 async def probe(hass, connection, msg):
@@ -110,6 +118,12 @@ async def probe(hass, connection, msg):
         info = {"count": len(rows)}
         if rows:
             start, end = rows[0]
+            if msg["preview"]:
+                # Report metadata only. Never return images in diagnostics.
+                jpeg = await thumbnail(hass, connection.user, entity, start, end)
+                info.update(preview_bytes=len(jpeg or b""), jpeg=bool(jpeg))
+                connection.send_result(msg["id"], info)
+                return
             sample = bytearray()
             async with aclosing(media(hass, connection.user, entity, start,
                                       min(end, start+6), msg["transcode"])) as stream:
@@ -124,6 +138,46 @@ async def probe(hass, connection, msg):
         connection.send_error(msg["id"], "probe", type(exc).__name__)
 
 
+def resolve_ticket(hass, user, body):
+    if not isinstance(body, dict) or user is None:
+        raise web.HTTPForbidden()
+    ticket = hass.data[DOMAIN]["tokens"].get(str(body.get("token")))
+    if not ticket or ticket[0] <= monotonic() or ticket[1] != user.id:
+        raise web.HTTPForbidden()
+    return ticket[2:]
+
+
+async def thumbnail(hass, user, entity, start, end):
+    # Check live permissions before every cache lookup, including cache hits.
+    dev, key = device(hass, user, entity)
+    state = hass.data[DOMAIN]
+    lock = state["locks"].setdefault(key, asyncio.Lock())
+    return await state["previews"].get(hass, dev["controller"], lock, key, start, end)
+
+
+class Thumbnail(HomeAssistantView):
+    url = "/api/tapo_playback/thumbnail"
+    name = "api:tapo_playback:thumbnail"
+    requires_auth = True
+
+    async def post(self, request):
+        hass, user = request.app[KEY_HASS], request[KEY_HASS_USER]
+        args = resolve_ticket(hass, user, await request.json())
+        headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        try:
+            jpeg = await thumbnail(hass, user, *args)
+        except web.HTTPException:
+            raise
+        except Exception as exc:
+            LOG.debug("Preview unavailable (%s)", type(exc).__name__)
+            return web.Response(status=503, headers=headers)
+        if jpeg is None:
+            return web.Response(status=409, headers=headers)
+        if not jpeg:
+            return web.Response(status=204, headers=headers)
+        return web.Response(body=jpeg, content_type="image/jpeg", headers=headers)
+
+
 class Video(HomeAssistantView):
     url = "/api/tapo_playback/video"
     name = "api:tapo_playback:video"
@@ -133,10 +187,7 @@ class Video(HomeAssistantView):
         hass = request.app[KEY_HASS]
         user = request[KEY_HASS_USER]
         body = await request.json()
-        ticket = hass.data[DOMAIN]["tokens"].get(str(body.get("token")))
-        if not ticket or ticket[0] < monotonic() or ticket[1] != user.id:
-            raise web.HTTPForbidden()
-        _, _, entity, start, end = ticket
+        entity, start, end = resolve_ticket(hass, user, body)
         skip = int(body.get("skip", 0))
         if not 0 <= skip < end-start:
             raise web.HTTPBadRequest()
@@ -171,10 +222,11 @@ async def async_setup_entry(hass, entry):
         await hass.http.async_register_static_paths([
             StaticPathConfig("/tapo_playback/tapo-playback.js", str(card), False)
         ])
-        hass.data[DOMAIN] = {"tokens": {}, "locks": {}, "active": False}
+        hass.data[DOMAIN] = {"tokens": {}, "locks": {}, "previews": Previews(), "active": False}
         ws.async_register_command(hass, list_clips)
         ws.async_register_command(hass, probe)
         hass.http.register_view(Video())
+        hass.http.register_view(Thumbnail())
     hass.data[DOMAIN]["active"] = True
     return True
 
@@ -182,4 +234,5 @@ async def async_setup_entry(hass, entry):
 async def async_unload_entry(hass, entry):
     hass.data[DOMAIN]["active"] = False
     hass.data[DOMAIN]["tokens"].clear()
+    hass.data[DOMAIN]["previews"].clear()
     return True

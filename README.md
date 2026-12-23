@@ -48,7 +48,15 @@ Back up the existing integration folder and the JavaScript file in `/config/www`
 
 Edit the existing dashboard resource in place. Replace `/local/tapo-playback.js?v=0.1.0` with `/tapo_playback/tapo-playback.js`, then hard-refresh the dashboard. Register the module only once.
 
-See the [changelog](CHANGELOG.md) for version history.
+See the [changelog](CHANGELOG.md) for version history and the [roadmap](ROADMAP.md) for planned features.
+
+## Recording thumbnails
+
+Version 0.2.0 adds previews to the existing recording list. Existing cards need no YAML changes. After updating, restart Home Assistant and reload the dashboard.
+
+The card requests previews one at a time for visible rows. For each clip, it looks up the first detection in the recording interval and requests the corresponding JPEG from the camera. Some firmware only supports a lookup by clip start time. Continuous recordings without detections and unsupported clips show a play icon. You can still select them.
+
+Starting playback interrupts preview loading. Closing the dialog releases the browser’s preview URLs. The integration keeps up to 96 entries and 8 MiB of JPEG data in memory across cameras. It reuses images for up to five minutes and skips known missing images for 30 seconds. Expired entries are removed on the next lookup. This cache is independent of thumbnail settings in Tapo Camera Control.
 
 ## Playback and troubleshooting
 
@@ -65,10 +73,11 @@ Playback uses the authenticated Home Assistant connection and requires no additi
 The local tests require Python 3.12 or later, FFmpeg with libx264, FFprobe, Playwright for Python, and Chromium. Run both commands from the repository root. Adjust the Chromium path for your system.
 
 ```sh
+python test_thumbnails.py
 SYNTHETIC_MEDIA=1 python smoke.py
 CHROMIUM=/usr/bin/chromium python browser_test.py
 ```
 
-The first test checks video passthrough, transcoding, and early cancellation. It writes a synthetic clip to `/tmp/test-fragment.mp4` for the browser test. The browser test uses a simulated Home Assistant connection. Neither test accesses a real camera.
+The thumbnail tests cover event selection, cache limits, expiry, camera isolation and cancellation. The smoke test checks video passthrough, transcoding, and early cancellation. It writes a synthetic clip to `/tmp/test-fragment.mp4` for the browser test. The browser test uses a simulated Home Assistant connection to check scrolling, missing previews, playback and cleanup. These tests run without a camera.
 
 Tapo Playback is an independent Home Assistant community project. It is not affiliated with TP-Link.
