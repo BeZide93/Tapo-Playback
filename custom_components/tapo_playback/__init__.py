@@ -14,6 +14,7 @@ from homeassistant.components import websocket_api as ws
 from homeassistant.components.http import HomeAssistantView, KEY_HASS, KEY_HASS_USER, StaticPathConfig
 from homeassistant.helpers import entity_registry as er
 
+from .events import clip_categories
 from .stream import packets, remux
 from .thumbnails import Previews
 
@@ -36,7 +37,7 @@ def device(hass, user, entity):
     return dev, entry.config_entry_id
 
 
-async def clips(hass, user, entity, day):
+async def clips(hass, user, entity, day, *, include_events=False):
     dev, key = device(hass, user, entity)
     date.fromisoformat(day)
     lock = hass.data[DOMAIN]["locks"].setdefault(key, asyncio.Lock())
@@ -53,15 +54,23 @@ async def clips(hass, user, entity, day):
             if "-71105" not in str(exc):
                 raise
             rows = []
-    offset = int(dev.get("timezoneOffset") or 0)
-    result = set()
-    for row in rows or []:
-        for record in row.values():
-            if isinstance(record, dict) and "startTime" in record and "endTime" in record:
-                start, end = int(record["startTime"]), int(record["endTime"])
-                if end > start:
-                    result.add((start, end))
-    return sorted(result, reverse=True), offset
+        offset = int(dev.get("timezoneOffset") or 0)
+        result = set()
+        for row in rows or []:
+            for record in row.values():
+                if isinstance(record, dict) and "startTime" in record and "endTime" in record:
+                    start, end = int(record["startTime"]), int(record["endTime"])
+                    if end > start:
+                        result.add((start, end))
+        ordered = sorted(result, reverse=True)
+        matches = {}
+        if include_events:
+            try:
+                matches = await clip_categories(hass, dev["controller"], ordered[:3000])
+            except Exception as exc:
+                # The SD card list is usable even if detection metadata is not.
+                LOG.debug("Event filters unavailable (%s)", type(exc).__name__)
+    return ordered, offset, matches
 
 
 @ws.websocket_command({vol.Required("type"): DOMAIN + "/list",
@@ -70,7 +79,7 @@ async def clips(hass, user, entity, day):
 async def list_clips(hass, connection, msg):
     try:
         user, entity = connection.user, msg["entity_id"]
-        rows, offset = await clips(hass, user, entity, msg["day"])
+        rows, offset, matches = await clips(hass, user, entity, msg["day"], include_events=True)
         tokens = hass.data[DOMAIN]["tokens"]
         now = monotonic()
         for token, value in list(tokens.items()):
@@ -80,7 +89,8 @@ async def list_clips(hass, connection, msg):
         for start, end in rows[:3000]:
             token = secrets.token_urlsafe(24)
             tokens[token] = (now + 1800, user.id, entity, start, end)
-            result.append({"start": start-offset, "duration": end-start, "token": token})
+            result.append({"start": start-offset, "duration": end-start, "token": token,
+                           "events": matches.get((start, end), [])})
         while len(tokens) > 16000:
             del tokens[next(iter(tokens))]
         connection.send_result(msg["id"], {"clips": result, "total": len(rows)})
@@ -114,7 +124,7 @@ async def probe(hass, connection, msg):
     """Test only the latest clip, reporting metadata, never footage."""
     try:
         entity = msg["entity_id"]
-        rows, _ = await clips(hass, connection.user, entity, msg["day"])
+        rows, _, _ = await clips(hass, connection.user, entity, msg["day"])
         info = {"count": len(rows)}
         if rows:
             start, end = rows[0]

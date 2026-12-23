@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Filter recordings by motion, person, vehicle and pet detections. Select multiple categories to match any of them.
+- Show a clip once with an icon for each matching event type, even if several events overlap.
+- Keep unclassified clips available under **Alle** (All). If the camera returns no supported categories, the full list remains available without the filter bar.
+- Filter the loaded list locally and request thumbnails only for visible results. Existing cards require no configuration changes.
+
 ## 0.2.0
 
 - Show camera-provided thumbnails for visible recordings in the playback dialog.

@@ -10,9 +10,9 @@ This roadmap tracks the planned order of features. Camera firmware and the recor
 
 ## 0.3.0 — Event filters
 
-- [ ] Read motion, person, vehicle and pet detections where supported.
-- [ ] Add selectable icons with accessible labels.
-- [ ] Allow multiple filters at once.
+- [x] Read motion, person, vehicle and pet detections where supported.
+- [x] Add selectable icons with accessible labels.
+- [x] Allow multiple filters at once.
 
 ## 0.4.0 — Interactive timeline
 

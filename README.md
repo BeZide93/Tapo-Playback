@@ -50,6 +50,24 @@ Edit the existing dashboard resource in place. Replace `/local/tapo-playback.js?
 
 See the [changelog](CHANGELOG.md) for version history and the [roadmap](ROADMAP.md) for planned features.
 
+## Event filters
+
+Open **Aufzeichnungen** (Recordings) and pick a day. If the camera reports recognized detections, the filter bar shows the following controls.
+
+| Button | What it shows |
+| --- | --- |
+| Alle | All recordings, including clips without event metadata |
+| Bewegung | Motion |
+| Person | People |
+| Fahrzeug | Vehicles |
+| Tier | Pets |
+
+Select one or more categories. For example, selecting **Person** and **Tier** shows clips containing either event, including clips with both. Each recording appears once. Its icons identify all recognized categories for the clip. Tap a selected category again to remove it or tap **Alle** to reset the filters. Changing the date or refreshing the list also resets them.
+
+Categories with no matches are disabled. The integration uses the camera’s detection metadata and matches events to overlapping recording intervals. It does not analyze video frames. If the camera or firmware does not return recognizable event types, the list still works and the filter bar stays hidden. A missing thumbnail does not prevent a recording from matching a filter.
+
+Filters operate on the loaded list of up to 3,000 recent clips for the selected date. The card requests previews for visible results only. After updating from 0.2.0, restart Home Assistant and reload the dashboard. Keep the existing resource URL and card configuration.
+
 ## Recording thumbnails
 
 Version 0.2.0 adds previews to the existing recording list. Existing cards need no YAML changes. After updating, restart Home Assistant and reload the dashboard.
@@ -73,11 +91,11 @@ Playback uses the authenticated Home Assistant connection and requires no additi
 The local tests require Python 3.12 or later, FFmpeg with libx264, FFprobe, Playwright for Python, and Chromium. Run both commands from the repository root. Adjust the Chromium path for your system.
 
 ```sh
-python test_thumbnails.py
+python -m unittest test_events test_thumbnails
 SYNTHETIC_MEDIA=1 python smoke.py
 CHROMIUM=/usr/bin/chromium python browser_test.py
 ```
 
-The thumbnail tests cover event selection, cache limits, expiry, camera isolation and cancellation. The smoke test checks video passthrough, transcoding, and early cancellation. It writes a synthetic clip to `/tmp/test-fragment.mp4` for the browser test. The browser test uses a simulated Home Assistant connection to check scrolling, missing previews, playback and cleanup. These tests run without a camera.
+The event tests cover detection types, overlapping intervals and pagination. The thumbnail tests cover event selection, cache limits, expiry, camera isolation and cancellation. The smoke test checks video passthrough, transcoding, and early cancellation. It writes a synthetic clip to `/tmp/test-fragment.mp4` for the browser test. The browser test uses a simulated Home Assistant connection to check multi-select filters, scrolling, missing previews, playback and cleanup. These tests run without a camera.
 
 Tapo Playback is an independent Home Assistant community project. It is not affiliated with TP-Link.

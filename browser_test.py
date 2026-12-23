@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 
 with sync_playwright() as w:
     browser = w.chromium.launch(executable_path=os.getenv("CHROMIUM", "/usr/bin/chromium"))
-    p = browser.new_page(viewport={"width": 360, "height": 780})
+    p = browser.new_page(viewport={"width": int(os.getenv("VIEWPORT_WIDTH", "360")), "height": 780})
     errors = []
     p.on("pageerror", lambda exc: errors.append(str(exc)))
     p.set_content('<meta charset="utf-8"><tapo-playback></tapo-playback>')
@@ -16,11 +16,14 @@ with sync_playwright() as w:
       const canvas=document.createElement('canvas');
       const jpg=canvas.toDataURL('image/jpeg').split(',')[1];
       window.requests=[];
+      window.lists=0;
+      window.noEvents=false;
+      const kinds=[['motion'],['person'],['person','pet'],['vehicle'],[]];
       const bytes=str=>Uint8Array.from(atob(str),c=>c.charCodeAt(0));
       el.setConfig({entity:'camera.test',name:'Demo'});
       el.hass={config:{time_zone:'Europe/Berlin'},
-        callWS:async()=>({total:40,clips:Array.from({length:40},(_,i)=>({
-          duration:3,start:1798052000-i*60,token:String(i)
+        callWS:async()=>({total:40,load:++window.lists,clips:Array.from({length:40},(_,i)=>({
+          duration:3,start:1798052000-i*60,token:String(i),events:noEvents?undefined:kinds[i%5]
         }))}),
         fetchWithAuth:async(path,init)=>{
           if(path.endsWith('/thumbnail')){
@@ -40,6 +43,26 @@ with sync_playwright() as w:
     assert rows.first.locator('img').evaluate('(img)=>img.naturalWidth>0')
     assert not rows.nth(1).locator('img').get_attribute('src')
     assert max(p.evaluate("requests")) < 8
+    filters = p.locator('#filters')
+    visible = p.locator('#rows button:visible')
+    assert filters.is_visible()
+    assert filters.evaluate('(d)=>d.scrollWidth<=d.clientWidth')
+    loads = p.evaluate('lists')
+    p.get_by_role('button', name='Person', exact=True).click()
+    assert visible.count() == 16
+    p.get_by_role('button', name='Tier', exact=True).click()
+    assert visible.count() == 16  # each pet clip also has a person
+    p.get_by_role('button', name='Fahrzeug', exact=True).click()
+    assert visible.count() == 24
+    assert p.evaluate('lists') == loads
+    assert filters.locator('[aria-pressed=true]').count() == 3
+    assert rows.nth(2).locator('.events ha-icon').count() == 2
+    p.get_by_role('button', name='Alle', exact=True).click()
+    assert visible.count() == 40
+    p.get_by_role('button', name='Bewegung', exact=True).click()
+    assert visible.count() == 8
+    p.locator('#reload').click()
+    p.wait_for_function('document.querySelector("tapo-playback").shadowRoot.querySelectorAll("#rows button:not([hidden])").length===40')
     rows.last.scroll_into_view_if_needed()
     p.wait_for_function("requests.includes(39)")
     assert not rows.first.locator('img').get_attribute('src')
@@ -52,8 +75,12 @@ with sync_playwright() as w:
     p.locator('#stop').click()
     p.wait_for_function('window.sig.aborted')
     p.locator('img[src]').first.wait_for()
+    p.evaluate('window.noEvents=true')
+    p.locator('#prev').click()
+    filters.wait_for(state='hidden')
+    assert visible.count() == 40
     p.locator('#close').click()
     p.locator('#rows button').first.wait_for(state='detached')
     assert not errors, errors
-    print("Visible rows, missing previews, scrolling, playback and cleanup passed")
+    print("Filters, visible rows, missing previews, scrolling, playback and cleanup passed")
     browser.close()

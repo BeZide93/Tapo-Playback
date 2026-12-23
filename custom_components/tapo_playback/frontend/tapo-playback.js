@@ -1,8 +1,16 @@
 class TapoPlayback extends HTMLElement {
+  static filters = [
+    ['all','Alle','view-grid-outline'],
+    ['motion','Bewegung','motion-sensor'],
+    ['person','Person','account-outline'],
+    ['vehicle','Fahrzeug','car-outline'],
+    ['pet','Tier','paw']
+  ];
   constructor() {
     super();
     this.attachShadow({mode:'open'});
     this.seq=0;
+    this.selected=new Set();
     this.$=s=>this.shadowRoot.querySelector(s);
     this.onHide=()=>{
       if(!this.$('dialog')?.open)return;
@@ -43,14 +51,38 @@ class TapoPlayback extends HTMLElement {
     .times span+span{font-size:13px;color:var(--secondary-text-color)}
     small{color:var(--secondary-text-color);margin-left:auto}
     p{font-size:14px;line-height:1.45;margin:10px 0;color:var(--secondary-text-color)}
+    #filters{display:grid;grid-template-columns:repeat(5,minmax(46px,1fr));gap:4px;overflow-x:auto}
+    #filters button{padding:7px 1px;flex-direction:column;gap:4px;font-size:clamp(10px,2.85vw,12px);border:1px solid transparent}
+    #filters button[aria-pressed=true]{color:var(--primary-color);border-color:currentColor;font-weight:600;background:color-mix(in srgb,currentColor 12%,transparent)}
+    #filters button:disabled{opacity:.42;cursor:default}
+    #filters ha-icon{color:inherit;--mdc-icon-size:20px}
+    #stop:not([hidden]) ~ #filters{display:none}
+    .details{margin-left:auto;display:grid;gap:4px;justify-items:end}
+    .events{display:flex;flex-wrap:wrap;justify-content:end;max-width:70px;gap:2px}
+    .events:empty{display:none}
+    .events ha-icon{--mdc-icon-size:15px}
     #stop{width:100%;margin-top:5px}
     </style>
     <button id="open"><ha-icon icon="mdi:play-box-multiple-outline"></ha-icon>Aufzeichnungen</button>
     <dialog aria-label="Kameraaufzeichnungen"><header><span></span><button id="close" aria-label="Schließen">✕</button></header>
     <nav><button id="prev" aria-label="Vortag">‹</button><input type="date" aria-label="Tag"><button id="next" aria-label="Folgetag">›</button><button id="reload" aria-label="Aktualisieren"><ha-icon icon="mdi:refresh"></ha-icon></button></nav>
     <video hidden muted controls playsinline></video><button hidden id="stop">Wiedergabe beenden</button>
+    <div id="filters" role="group" aria-label="Ereignisfilter" hidden></div>
     <p role="status"></p><div id="rows"></div></dialog>`;
     const q=this.$, dialog=q('dialog');
+    for(const [key,label,icon] of TapoPlayback.filters){
+      const button=document.createElement('button');
+      button.dataset.key=key;
+      button.setAttribute('aria-label',label);
+      button.innerHTML='<ha-icon aria-hidden="true" icon="mdi:'+icon+'"></ha-icon>'+label;
+      button.onclick=()=>{
+        if(key==='all')this.selected.clear();
+        else if(this.selected.has(key))this.selected.delete(key);
+        else this.selected.add(key);
+        this.applyFilters();
+      };
+      q('#filters').append(button);
+    }
     q('#open').onclick=e=>{
       e.stopPropagation();
       q('header span').textContent=this.cfg.name+' · Aufzeichnungen';
@@ -108,7 +140,7 @@ class TapoPlayback extends HTMLElement {
       clearTimeout(this.previewTimer);
       this.previewTimer=setTimeout(()=>this.loadVisible(),120);
     },{threshold:[0,0.01]});
-    for(const row of this.$('#rows').children)observer.observe(row);
+    for(const row of this.$('#rows').children)if(!row.hidden)observer.observe(row);
   }
   async loadVisible(){
     if(!this.observer||this.previewRequest||document.hidden||!this.$('dialog').open)return;
@@ -153,24 +185,59 @@ class TapoPlayback extends HTMLElement {
     q('p').textContent=this.summary||'';
     if(resume)this.observePreviews();
   }
+  applyFilters(){
+    const q=this.$, rows=q('#rows'), active=this.selected;
+    let count=0;
+    for(const row of rows.children){
+      row.hidden=active.size>0&&!row.kinds.some(k=>active.has(k));
+      if(!row.hidden)count++;
+    }
+    for(const button of q('#filters').children){
+      const key=button.dataset.key;
+      button.setAttribute('aria-pressed',String(key==='all'?!active.size:active.has(key)));
+      button.disabled=key!=='all'&&!this.available.has(key);
+    }
+    q('#filters').hidden=!this.available.size;
+    this.summary=active.size?count+' von '+rows.childElementCount+' Aufnahmen':
+      (this.total===1?'1 Aufnahme':this.total+' Aufnahmen')+' · Neueste zuerst';
+    if(this.total>rows.childElementCount)this.summary+=' · Auswahl auf die neuesten '+rows.childElementCount+' begrenzt';
+    if(!this.total)this.summary='Keine Aufnahmen an diesem Tag.';
+    q('p').textContent=this.summary;
+    rows.scrollTop=0;
+    this.observePreviews();
+  }
   async list(){
     this.stop();this.clearPreviews();
     const q=this.$,seq=this.seq,day=q('input').value;
     q('#rows').replaceChildren();this.summary='';
+    q('#filters').hidden=true;
+    this.selected.clear();
+    this.available=new Set();
     q('#next').disabled=day>=this.today();
     if(!day||day>this.today()){q('p').textContent='Bitte einen gültigen Tag wählen.';return}
     q('p').textContent='SD-Karte wird gelesen …';
     try{
       const data=await this.ha.callWS({type:'tapo_playback/list',entity_id:this.cfg.entity,day});
       if(seq!==this.seq)return;
-      this.summary=data.total?(data.total===1?'1 Aufnahme':data.total+' Aufnahmen')+' · Neueste zuerst':'Keine Aufnahmen an diesem Tag.';
-      q('p').textContent=this.summary;
+      this.total=data.total;
       const fmt=new Intl.DateTimeFormat('de-DE',{timeZone:this.ha.config.time_zone,timeStyle:'medium'});
       const rows=document.createDocumentFragment();
       for(const c of data.clips){
         const b=document.createElement('button');
         b.clipToken=c.token;
-        b.innerHTML='<span class="preview"><img alt=""><ha-icon icon="mdi:play-circle-outline"></ha-icon></span><span class="times"><span></span><span></span></span><small></small>';
+        b.innerHTML='<span class="preview"><img alt=""><ha-icon icon="mdi:play-circle-outline"></ha-icon></span><span class="times"><span></span><span></span></span><span class="details"><small></small><span class="events"></span></span>';
+        b.kinds=[];
+        for(const [key,label,icon] of TapoPlayback.filters){
+          if(key==='all'||!Array.isArray(c.events)||!c.events.includes(key))continue;
+          this.available.add(key);
+          b.kinds.push(key);
+          const badge=document.createElement('ha-icon');
+          badge.setAttribute('icon','mdi:'+icon);
+          badge.setAttribute('aria-label',label);
+          badge.setAttribute('role','img');
+          badge.title=label;
+          b.querySelector('.events').append(badge);
+        }
         c.label=fmt.format(c.start*1000);
         b.querySelector('.times span').textContent=c.label;
         b.querySelector('.times span+span').textContent='bis '+fmt.format((c.start+c.duration)*1000);
@@ -179,8 +246,7 @@ class TapoPlayback extends HTMLElement {
         rows.appendChild(b);
       }
       q('#rows').replaceChildren(rows);
-      q('#rows').scrollTop=0;
-      this.observePreviews();
+      this.applyFilters();
     } catch(e){if(seq===this.seq)q('p').textContent=e.message||'Kamera nicht erreichbar.'}
   }
   async play(c,b,transcode){
