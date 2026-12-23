@@ -1,11 +1,11 @@
-# Änderungen
+# Changelog
 
 ## 0.1.1
 
-- Integration und Dashboard-Karte liegen im selben Installationsordner.
-- Die Kartenadresse lautet jetzt `/tapo_playback/tapo-playback.js`.
-- Metadaten für HACS sowie deutsche und englische Texte für die Einrichtung ergänzt.
+- Bundled the dashboard card with the integration so HACS can update both together.
+- Changed the dashboard resource URL to `/tapo_playback/tapo-playback.js`. If you installed 0.1.0 manually, follow the [upgrade instructions](README.md#upgrading-from-the-local-010-release).
+- Added HACS metadata, a Home Assistant icon, and English and German setup translations.
 
 ## 0.1.0
 
-- Erste lokale Version mit Tagesliste und stummer Wiedergabe von SD-Aufzeichnungen.
+- Introduced the first local version of Tapo Playback. Users can browse microSD recordings by date and play video without audio in the Home Assistant dashboard.
