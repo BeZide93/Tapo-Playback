@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.env
+.storage/
+secrets.yaml
+*.mp4
+*.ts
+*.log

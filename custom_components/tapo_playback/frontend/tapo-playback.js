@@ -1,0 +1,170 @@
+class TapoPlayback extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({mode:'open'});
+    this.seq=0;
+    this.$=s=>this.shadowRoot.querySelector(s);
+    this.onHide=()=>{ if(document.hidden && this.$('dialog')?.open) this.stop(); };
+  }
+  set hass(v){ this.ha=v; }
+  setConfig(config){
+    this.cfg=config;
+    if(this.shadowRoot.childElementCount) return;
+    this.shadowRoot.innerHTML=`
+    <style>
+    :host{display:block;color:var(--primary-text-color);font:inherit}
+    *{box-sizing:border-box}button,input{color:inherit;font:inherit;border:0;border-radius:12px;background:var(--secondary-background-color,#242424);min-height:44px;padding:8px 12px;cursor:pointer}
+    button{display:flex;gap:10px;align-items:center;justify-content:center}button:active{opacity:.7}
+    #open{width:100%;background:var(--ha-card-background,var(--card-background-color));border:1px solid var(--divider-color);font-weight:500}
+    ha-icon{color:var(--primary-color);--mdc-icon-size:21px}
+    dialog{border:none;border-radius:22px;background:var(--card-background-color,#1c1c1c);color:inherit;width:min(94vw,540px);max-width:96vw;padding:16px;max-height:92dvh;overflow:auto;overscroll-behavior:contain}
+    dialog::backdrop{background:#0009}
+    header,nav{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:12px}
+    header{font-size:18px;font-weight:600}input{min-width:0;flex:1;text-align:center;color-scheme:light dark}
+    video{display:block;width:100%;max-height:40dvh;aspect-ratio:16/9;background:#080808;border-radius:12px}
+    [hidden]{display:none!important}
+    #rows{max-height:38dvh;overflow:auto;overscroll-behavior:contain}
+    #rows button{background:transparent;width:100%;border-radius:0;border-top:1px solid var(--divider-color);font-variant-numeric:tabular-nums;justify-content:flex-start}
+    #rows button[aria-current=true]{background:color-mix(in srgb,var(--primary-color) 14%,transparent)}
+    small{color:var(--secondary-text-color);margin-left:auto}
+    p{font-size:14px;line-height:1.45;margin:10px 0;color:var(--secondary-text-color)}
+    #stop{width:100%;margin-top:5px}
+    </style>
+    <button id="open"><ha-icon icon="mdi:play-box-multiple-outline"></ha-icon>Aufzeichnungen</button>
+    <dialog aria-label="Kameraaufzeichnungen"><header><span></span><button id="close" aria-label="Schließen">✕</button></header>
+    <nav><button id="prev" aria-label="Vortag">‹</button><input type="date" aria-label="Tag"><button id="next" aria-label="Folgetag">›</button><button id="reload" aria-label="Aktualisieren"><ha-icon icon="mdi:refresh"></ha-icon></button></nav>
+    <video hidden muted controls playsinline></video><button hidden id="stop">Wiedergabe beenden</button>
+    <p role="status"></p><div id="rows"></div></dialog>`;
+    const q=this.$, dialog=q('dialog');
+    q('#open').onclick=e=>{
+      e.stopPropagation();
+      q('header span').textContent=this.cfg.name+' · Aufzeichnungen';
+      q('input').max=q('input').value=this.today();
+      dialog.showModal(); this.list();
+    };
+    q('#close').onclick=()=>dialog.close();
+    dialog.onclose=()=>this.stop();
+    dialog.onclick=e=>e.stopPropagation();
+    q('#stop').onclick=()=>this.stop();
+    q('#prev').onclick=()=>{q('input').stepDown();this.list()};
+    q('#next').onclick=()=>{q('input').stepUp();this.list()};
+    q('#reload').onclick=q('input').onchange=()=>this.list();
+  }
+  today(){
+    return new Date().toLocaleDateString('sv-SE',{timeZone:this.ha.config.time_zone});
+  }
+  connectedCallback(){document.addEventListener('visibilitychange',this.onHide)}
+  disconnectedCallback(){
+    document.removeEventListener('visibilitychange',this.onHide);
+    if(this.$('dialog')?.open)this.$('dialog').close();
+    this.stop();
+  }
+  stop(){
+    ++this.seq;
+    this.abort?.abort();this.abort=null;
+    const q=this.$,v=q('video');
+    if(!v)return;
+    v.onerror=null;v.onended=null;v.pause();v.removeAttribute('src');v.load();
+    if(this.url)URL.revokeObjectURL(this.url);this.url=null;
+    q('#stop').hidden=v.hidden=true;
+    q('[aria-current]')?.removeAttribute('aria-current');
+    q('p').textContent=this.summary||'';
+  }
+  async list(){
+    this.stop();
+    const q=this.$,seq=this.seq,day=q('input').value;
+    q('#rows').replaceChildren();this.summary='';
+    q('#next').disabled=day>=this.today();
+    if(!day||day>this.today()){q('p').textContent='Bitte einen gültigen Tag wählen.';return}
+    q('p').textContent='SD-Karte wird gelesen …';
+    try{
+      const data=await this.ha.callWS({type:'tapo_playback/list',entity_id:this.cfg.entity,day});
+      if(seq!==this.seq)return;
+      this.summary=data.total?(data.total===1?'1 Aufnahme':data.total+' Aufnahmen')+' · Neueste zuerst':'Keine Aufnahmen an diesem Tag.';
+      q('p').textContent=this.summary;
+      const fmt=new Intl.DateTimeFormat('de-DE',{timeZone:this.ha.config.time_zone,timeStyle:'medium'});
+      const rows=document.createDocumentFragment();
+      for(const c of data.clips){
+        const b=document.createElement('button');
+        b.innerHTML='<ha-icon icon="mdi:play-circle-outline"></ha-icon><span></span><small></small>';
+        c.label=fmt.format(c.start*1000);
+        b.querySelector('span').textContent=c.label+' – '+fmt.format((c.start+c.duration)*1000);
+        b.querySelector('small').textContent=Math.floor(c.duration/60)+':'+String(c.duration%60).padStart(2,'0');
+        b.onclick=()=>this.play(c,b,!!this.cfg.transcode);
+        rows.appendChild(b);
+      }
+      q('#rows').replaceChildren(rows);
+      q('#rows').scrollTop=0;
+    } catch(e){if(seq===this.seq)q('p').textContent=e.message||'Kamera nicht erreichbar.'}
+  }
+  async play(c,b,transcode){
+    this.stop();
+    const q=this.$,seq=this.seq,v=q('video'),abort=this.abort=new AbortController();
+    const {signal}=abort;
+    const once=(el,name)=>new Promise((resolve,reject)=>{
+      const cancel=()=>{clean();reject(new Error('Abbruch'))};
+      const ready=()=>{clean();resolve()};
+      const clean=()=>{el.removeEventListener(name,ready);el.removeEventListener('error',cancel);signal.removeEventListener('abort',cancel)};
+      el.addEventListener(name,ready);el.addEventListener('error',cancel);signal.addEventListener('abort',cancel,{once:true});
+    });
+    const fail=msg=>{if(seq===this.seq){this.stop();q('p').textContent=msg}};
+    if(!window.MediaSource){fail('Dieser Browser unterstützt MediaSource nicht.');return}
+    b.setAttribute('aria-current','true');
+    v.hidden=q('#stop').hidden=false;
+    q('p').textContent='Aufnahme wird geöffnet …';
+    try{
+      const ms=new MediaSource();
+      const ready=once(ms,'sourceopen');
+      v.src=this.url=URL.createObjectURL(ms);
+      await ready;
+      const res=await this.ha.fetchWithAuth('/api/tapo_playback/video',{
+        method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',signal,
+        body:JSON.stringify({token:c.token,transcode})
+      });
+      if(!res.ok){
+        fail(res.status===409?'Kamera belegt. Bitte kurz warten.':res.status===403?'Bitte die Liste aktualisieren.':'Die Kamera konnte die Aufnahme nicht öffnen.');return;
+      }
+      const reader=res.body.getReader();
+      let init=new Uint8Array(0),sb,started=false;
+      v.onerror=()=>fail('Videodekodierung fehlgeschlagen.');
+      v.onended=()=>{if(seq===this.seq)this.stop()};
+      for(;;){
+        const {done,value}=await reader.read();
+        if(seq!==this.seq)return;
+        if(done)break;
+        let part=value;
+        if(!sb){
+          const all=new Uint8Array(init.length+value.length);
+          all.set(init);all.set(value,init.length);init=all;
+          let codec='';
+          for(let i=0;i+8<=init.length;i++){
+            if(init[i]!==97||init[i+1]!==118||init[i+2]!==99||init[i+3]!==67)continue;
+            codec='avc1.'+[...init.slice(i+5,i+8)].map(n=>n.toString(16).padStart(2,'0')).join('');break;
+          }
+          if(!codec && init.length<65536)continue;
+          const mime='video/mp4; codecs="'+codec+'"';
+          if(!codec||!MediaSource.isTypeSupported(mime)){
+            if(!transcode){this.stop();const id=this.seq;await new Promise(r=>setTimeout(r,1400));if(id===this.seq)return this.play(c,b,true);return}
+            fail('Videoformat nicht unterstützt.');return;
+          }
+          sb=ms.addSourceBuffer(mime);part=init;init=null;
+        }
+        if(sb.buffered.length && v.currentTime-sb.buffered.start(0)>35){
+          sb.remove(0,v.currentTime-20);await once(sb,'updateend');
+        }
+        while(sb.buffered.length && sb.buffered.end(sb.buffered.length-1)-v.currentTime>18){
+          await new Promise(r=>setTimeout(r,300));if(seq!==this.seq)return;
+        }
+        sb.appendBuffer(part);await once(sb,'updateend');
+        if(!started&&sb.buffered.length){
+          started=true;q('p').textContent=c.label+' · Video ohne Ton';
+          v.play().catch(()=>{if(seq===this.seq)q('p').textContent='Zum Starten auf ▶ tippen.'});
+        }
+      }
+      if(!started){fail('Keine abspielbaren Videodaten empfangen.');return}
+      if(ms.readyState==='open')ms.endOfStream();
+    }catch(e){if(!signal.aborted)fail('Wiedergabe unterbrochen. Bitte erneut versuchen.')}
+  }
+  getCardSize(){return 1}
+}
+if(!customElements.get('tapo-playback'))customElements.define('tapo-playback',TapoPlayback);

@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Tapo Playback",
+        "description": "Lokale Wiedergabe über die bestehende Tapo-Integration aktivieren? Wer die Kamera sehen darf, kann auch Aufzeichnungen ansehen."
+      }
+    },
+    "abort": {
+      "already_configured": "Bereits eingerichtet."
+    }
+  }
+}

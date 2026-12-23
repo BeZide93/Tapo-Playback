@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Tapo Playback",
+        "description": "Enable local playback using the existing Tapo Camera Control integration? Users with camera read permissions will also have access to recordings."
+      }
+    },
+    "abort": {
+      "already_configured": "Tapo Playback is already configured."
+    }
+  }
+}
